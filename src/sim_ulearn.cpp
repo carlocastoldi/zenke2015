@@ -33,584 +33,177 @@ namespace mpi = boost::mpi;
 int main(int ac, char* av[]) 
 {
 
-	string dir = "/lcncluster/zenke/reset/";
-	string file_prefix = "rc";
-	string infilename = "";
-
+	string dir, file_prefix, stimfile, monfile, premonfile, recfile, prefile, infilename;
 	char strbuf [255];
-	string msg;
 
-	bool save = false;
-	bool chain = false;
-	bool prime = false;
-	bool consolidation = true;
-	bool isp_active = true;
+	int seed;
+	double simtime, checkpoint_interval;
+	double t_on_mean, t_off_mean, t_settle, sparseness_stim, chi;
+	int preferred = -1; // no preferred pattern
+	double eta;
 
-	bool inh_input = false;
-	bool noisy_initial_weights = false;
-	bool consolidate_initial_weights = false;
-	bool quiet = false;
+	// neurons
+	int size_e, size_i, size_stim;
+	double tau_m_e, tau_a, delta_a, delta_b, tau_ampa_e, tau_gaba_e, tau_nmda_e, ampa_nmda_ratio_e;
+	double tau_m_i, tau_thr_i, u_rest_i, u_reset_i, u_inh_i, tau_ampa_i, tau_gaba_i, tau_nmda_i;
+	double ampa_nmda_ratio_i;
 
-	NeuronID size = 4096;
-	NeuronID seed = 1;
-	double alpha = 3;
-	double kappa = 10;
-	double tauf = 200e-3;
-	double ujump = 0.2;
-	double taud = 200e-3;
-	double eta = 1e-3;
+	// triplet STDP, EE and StimE
+	double tau_d, tau_f, u0, tau_plus, tau_minus, tau_slow, tau_hom, delta;
+	double beta, w_a, w_c, pot_strength, w_min, w_max, tau_cons, dt_cons;
+	double kappa;
 
-	double tauh = 600.0; // seconds
+	// short-term plasticity, EI
+	double tau_d_ei, tau_f_ei, u0_ei;
 
-	double beta = 5.0e-2;
-	double delta = 2.0e-2;
-	double weight_a = 0.1;
-	double weight_c = 0.5;
-	double adapt = 0.0;
+	// inhibitory plasticity, IE
+	double tau_istdp, tau_H, target_rate, eta_i, rho, w_min_i, w_max_i;
 
-	double pot_strength = 0.1; 
-	
-	double ontime = 1.0;
-	double offtime = 5.0;
+	// connectivity
+	double p_ee, w_ee, p_ei, w_ei, p_ie, w_ie, p_ii, w_ii;
+	double w_stim;
 
-	double scale = 35;
-
-	double wmax = 5.0;
-	double wmin = 0.0;
-	double wmaxi = 5.0;
-	double wmini = 0.0;
-
-	double bgrate = 10.0;
-
-	// sim_ulearn additions: periodic checkpointing, configurable settle time,
-	// and CLI exposure of params/ulearn1.yml values with no flag in sim_rc_p11.
-	double checkpoint_interval = 0.0; // 0 => single save at end, like sim_rc_p11
-	double settle_time = 1.0; // was hardcoded to 10 in sim_rc_p11.cpp
-	double tauH = 10.0; // GlobalPFConnection's own tau_hom-like arg, was hardcoded literal 10.0
-	double tau_m = 20e-3;
-	double tau_a = 0.1; // AIFGroup's fast adaptation (dg_adapt1) time constant, E only
-	double delta_a = 0.1; // dg_adapt1 jump size, E only
-	double tau_thr_i = 5e-3;
-	double u_rest_i = -70e-3;
-	double u_inh_rev_i = -80e-3;
-	double tau_ampa = 5e-3;
-	double tau_gaba = 10e-3;
-	double tau_nmda = 100e-3;
-	double ampa_nmda_ratio_e = 0.2;
-	double ampa_nmda_ratio_i = 0.3;
-
-	int preferred = -1;
-
-	string stimfile = ""; // stimulus patterns file
-	string prefile = ""; // preload patters file
-	string recfile = ""; // file with receptive fields
-	string monfile = ""; // patternsto monitor file
-	string premonfile = ""; // patternsto monitor file
-
-
-	AurynWeight wee = 0.1;
-	AurynWeight wei = 0.2;
-	AurynWeight wie = 0.2;
-	AurynWeight wii = 0.2;
-
-	AurynWeight chi = 1.0;
-	AurynWeight xi = 0.5;
-
-	double sparseness = 0.1;
-	double sparseness_ext = 0.05;
-	double wext = 0.2;
-	
-	double simtime = 3600.;
+	// stimulus
+	double bgrate, scale;
 
 	int errcode = 0;
 
-    try {
+	po::variables_map vm;
+	try {
+		// Model options are named after their path in the paryamls file, are in SI units and are used exactly as
+		// defined in uLearn's docs/code_table1_equations.md. None has a default.
+		po::options_description desc("Allowed options");
+		desc.add_options()
+			("help", "produce help message")
+			("dir", po::value<string>(&dir)->required(), "output folder")
+			("prefix", po::value<string>(&file_prefix)->required(), "prefix of the output files")
+			("load", po::value<string>(&infilename), "prefix of the network state to start from; without it, a new network")
+			("save", "save the network state at every checkpoint and at the end")
+			("checkpoint_interval", po::value<double>(&checkpoint_interval)->required(), "seconds between checkpoints; 0: only at the end")
+			("recfile", po::value<string>(&recfile), "StimE receptive fields (0/1 matrix, scaled by connectivity.StimE.initial_state.w)")
+			("monfile", po::value<string>(&monfile), "patterns whose E cells are monitored; required with patterns")
+			("premonfile", po::value<string>(&premonfile), "patterns whose Stim cells are monitored; required with patterns")
+			("prefile", po::value<string>(&prefile), "patterns preloaded into EE and StimE")
+			("chi", po::value<double>(&chi), "EE weight of the preloaded patterns; required with --prefile")
+			("preferred", po::value<int>(&preferred), "index of a pattern shown more often than the others")
+			("noconsolidation", "switches off consolidation")
+			("noisp", "switches off inhibitory plasticity")
+			("noisyweights", "random initial EE and StimE weights")
+			("consolidateweights", "initialize weights as consolidated")
 
-        po::options_description desc("Allowed options");
-        desc.add_options()
-            ("help", "produce help message")
-            ("load", po::value<string>(), "input weight matrix")
-            ("prefix", po::value<string>(), "set file prefix")
-            ("save", "save network state at end of sim")
-            ("chain", "chain mode for pattern loader")
-            ("prime", "prime network with a burn-in phase")
-            ("noconsolidation", "switches off consolidation")
-            ("noisp", "switches off isp")
-            ("noisyweights", "switches noisy initial weights on")
-            ("consolidateweights", "initialize weights as consolidated")
-            ("inhinput", "switches external input to inh on")
-            ("quiet", "quiet mode")
-            ("alpha", po::value<double>(), "exc input rate")
-            ("kappa", po::value<double>(), "hom parameter")
-            ("taud", po::value<double>(), "time constant of synaptic depression")
-            ("tauf", po::value<double>(), "time constant of synaptic facilitation")
-            ("tauh", po::value<double>(), "time constant of homeostasis")
-            ("ujump", po::value<double>(), "u jump STP constant")
-            ("chi", po::value<double>(), "chi factor - pattern preload strength")
-            ("xi", po::value<double>(), "xi factor - stimulation strength")
-            ("wext", po::value<double>(), "recurrent weight (ext)")
-            ("wee", po::value<double>(), "recurrent weight (wee)")
-            ("wei", po::value<double>(), "recurrent weight (wei)")
-            ("wii", po::value<double>(), "recurrent weight (wii)")
-            ("wie", po::value<double>(), "recurrent weight (wie)")
-            ("extsparse", po::value<double>(), "external sparseness")
-            ("intsparse", po::value<double>(), "external sparseness")
-            ("simtime", po::value<double>(), "simulation time")
-            ("ontime", po::value<double>(), "simulation time")
-            ("offtime", po::value<double>(), "simulation time")
-            ("dir", po::value<string>(), "output dir")
-            ("eta", po::value<double>(), "the learning rate")
-            ("beta", po::value<double>(), "decay parameter")
-            ("potstrength", po::value<double>(), "potential strength parameter")
-            ("delta", po::value<double>(), "growth parameter")
-            ("weight_a", po::value<double>(), "weight_a")
-            ("weight_c", po::value<double>(), "weight_c")
-            ("size", po::value<int>(), "simulation size")
-            ("seed", po::value<int>(), "random seed ")
-            ("stimfile", po::value<string>(), "stimulus file")
-            ("prefile", po::value<string>(), "preload file")
-            ("recfile", po::value<string>(), "receptive field file")
-            ("scale", po::value<double>(), "stimulus strength")
-            ("adapt", po::value<double>(), "adaptation jump size for long time constant")
-            ("bgrate", po::value<double>(), "background rate of input")
-            ("preferred", po::value<int>(), "num of preferred stim")
-            ("monfile", po::value<string>(), "monitor file")
-            ("premonfile", po::value<string>(), "presynaptic monitor file")
-            ("checkpoint_interval", po::value<double>(), "seconds between periodic network-state checkpoints during the main run (0 = only save at the end, like sim_rc_p11)")
-            ("settle", po::value<double>(), "stimulus-free settle time in seconds at run start (sim_rc_p11 hardcodes this to 10)")
-            ("tauH", po::value<double>(), "GlobalPFConnection's own homeostatic rate-average timescale (IE), sim_rc_p11 hardcodes this to 10.0")
-            ("wmax", po::value<double>(), "upper hard weight bound, EE/StimE (P11Connection)")
-            ("wmin", po::value<double>(), "lower hard weight bound, EE/StimE")
-            ("wmaxi", po::value<double>(), "upper hard weight bound, IE (GlobalPFConnection)")
-            ("wmini", po::value<double>(), "lower hard weight bound, IE")
-            ("tau_m", po::value<double>(), "membrane time constant, E and I populations")
-            ("tau_a", po::value<double>(), "fast adaptation (dg_adapt1) time constant, E population")
-            ("delta_a", po::value<double>(), "fast adaptation (dg_adapt1) jump size, E population")
-            ("tau_thr_i", po::value<double>(), "threshold-decay time constant, I population")
-            ("u_rest_i", po::value<double>(), "resting/reset potential, I population")
-            ("u_inh_rev_i", po::value<double>(), "inhibitory reversal potential, I population")
-            ("tau_ampa", po::value<double>(), "AMPA conductance decay time constant, E and I")
-            ("tau_gaba", po::value<double>(), "GABA conductance decay time constant, E and I")
-            ("tau_nmda", po::value<double>(), "NMDA conductance decay time constant, E and I")
-            ("ampa_nmda_ratio_e", po::value<double>(), "AMPA/NMDA ratio, E population")
-            ("ampa_nmda_ratio_i", po::value<double>(), "AMPA/NMDA ratio, I population")
-        ;
+			("simulation.master_seed", po::value<int>(&seed)->required(), "wiring and stimulus spikes")
+			("simulation.simtime", po::value<double>(&simtime)->required(), "")
+			("populations.stim.params.patterns", po::value<string>(&stimfile)->required(), "pattern file, or none for background only")
+			("populations.stim.params.t_on_mean", po::value<double>(&t_on_mean), "required with patterns")
+			("populations.stim.params.t_off_mean", po::value<double>(&t_off_mean), "required with patterns")
+			("populations.stim.params.t_settle", po::value<double>(&t_settle), "time before the first pattern; required with patterns")
+			("connectivity.StimE.rule.params.sparseness", po::value<double>(&sparseness_stim), "random StimE; a new network needs this or --recfile")
+			("global.eta", po::value<double>(&eta)->required(), "learning rate A of the triplet rule, used for both A3_plus and A2_minus; 0 switches plasticity off")
+			("populations.exc.size", po::value<int>(&size_e)->required(), "")
+			("populations.inh.size", po::value<int>(&size_i)->required(), "")
+			("populations.stim.size", po::value<int>(&size_stim)->required(), "")
+			("populations.exc.params.tau_m", po::value<double>(&tau_m_e)->required(), "")
+			("populations.exc.params.tau_a", po::value<double>(&tau_a)->required(), "")
+			("populations.exc.params.Delta_a", po::value<double>(&delta_a)->required(), "")
+			("populations.exc.params.Delta_b", po::value<double>(&delta_b)->required(), "")
+			("populations.exc.params.tau_ampa", po::value<double>(&tau_ampa_e)->required(), "")
+			("populations.exc.params.tau_gaba", po::value<double>(&tau_gaba_e)->required(), "")
+			("populations.exc.params.tau_nmda", po::value<double>(&tau_nmda_e)->required(), "")
+			("populations.exc.params.ampa_nmda_ratio", po::value<double>(&ampa_nmda_ratio_e)->required(), "")
+			("populations.inh.params.tau_m", po::value<double>(&tau_m_i)->required(), "")
+			("populations.inh.params.tau_thr", po::value<double>(&tau_thr_i)->required(), "")
+			("populations.inh.params.U_rest", po::value<double>(&u_rest_i)->required(), "")
+			("populations.inh.params.U_reset", po::value<double>(&u_reset_i)->required(), "")
+			("populations.inh.params.U_inh", po::value<double>(&u_inh_i)->required(), "")
+			("populations.inh.params.tau_ampa", po::value<double>(&tau_ampa_i)->required(), "")
+			("populations.inh.params.tau_gaba", po::value<double>(&tau_gaba_i)->required(), "")
+			("populations.inh.params.tau_nmda", po::value<double>(&tau_nmda_i)->required(), "")
+			("populations.inh.params.ampa_nmda_ratio", po::value<double>(&ampa_nmda_ratio_i)->required(), "")
+			("synapses.OrchestratedConnection.traces.tau_d", po::value<double>(&tau_d)->required(), "")
+			("synapses.OrchestratedConnection.traces.tau_f", po::value<double>(&tau_f)->required(), "")
+			("synapses.OrchestratedConnection.traces.U0", po::value<double>(&u0)->required(), "resting value and jump of u")
+			("synapses.OrchestratedConnection.traces.tau_plus", po::value<double>(&tau_plus)->required(), "")
+			("synapses.OrchestratedConnection.traces.tau_minus", po::value<double>(&tau_minus)->required(), "")
+			("synapses.OrchestratedConnection.traces.tau_slow", po::value<double>(&tau_slow)->required(), "")
+			("synapses.OrchestratedConnection.traces.tau_hom", po::value<double>(&tau_hom)->required(), "")
+			("synapses.OrchestratedConnection.params.delta_weight", po::value<double>(&delta)->required(), "")
+			("synapses.OrchestratedConnection.params.beta", po::value<double>(&beta)->required(), "")
+			("synapses.OrchestratedConnection.params.w_a", po::value<double>(&w_a)->required(), "")
+			("synapses.OrchestratedConnection.params.w_c", po::value<double>(&w_c)->required(), "")
+			("synapses.OrchestratedConnection.params.P", po::value<double>(&pot_strength)->required(), "")
+			("synapses.OrchestratedConnection.params.w_min", po::value<double>(&w_min)->required(), "")
+			("synapses.OrchestratedConnection.params.w_max", po::value<double>(&w_max)->required(), "")
+			("synapses.OrchestratedConnection.params.tau_cons", po::value<double>(&tau_cons)->required(), "")
+			("synapses.OrchestratedConnection.params.dt_cons", po::value<double>(&dt_cons)->required(), "rounded to whole timesteps")
+			("synapses.OrchestratedConnection.params.k", po::value<double>(&kappa)->required(), "")
+			("synapses.STPConnection.traces.tau_d", po::value<double>(&tau_d_ei)->required(), "")
+			("synapses.STPConnection.traces.tau_f", po::value<double>(&tau_f_ei)->required(), "")
+			("synapses.STPConnection.traces.U0", po::value<double>(&u0_ei)->required(), "resting value and jump of u")
+			("synapses.GlobalPFConnection.traces.tau_stdp", po::value<double>(&tau_istdp)->required(), "")
+			("synapses.GlobalPFConnection.params.tau_H", po::value<double>(&tau_H)->required(), "")
+			("synapses.GlobalPFConnection.params.target_rate", po::value<double>(&target_rate)->required(), "")
+			("synapses.GlobalPFConnection.params.eta", po::value<double>(&eta_i)->required(), "")
+			("synapses.GlobalPFConnection.params.rho", po::value<double>(&rho)->required(), "offset of the presynaptic term")
+			("synapses.GlobalPFConnection.params.w_min", po::value<double>(&w_min_i)->required(), "")
+			("synapses.GlobalPFConnection.params.w_max", po::value<double>(&w_max_i)->required(), "")
+			("connectivity.EE.rule.params.sparseness", po::value<double>(&p_ee)->required(), "")
+			("connectivity.EE.initial_state.w", po::value<double>(&w_ee)->required(), "")
+			("connectivity.EI.rule.params.sparseness", po::value<double>(&p_ei)->required(), "")
+			("connectivity.EI.initial_state.w", po::value<double>(&w_ei)->required(), "")
+			("connectivity.IE.rule.params.sparseness", po::value<double>(&p_ie)->required(), "")
+			("connectivity.IE.initial_state.w", po::value<double>(&w_ie)->required(), "")
+			("connectivity.II.rule.params.sparseness", po::value<double>(&p_ii)->required(), "")
+			("connectivity.II.initial_state.w", po::value<double>(&w_ii)->required(), "")
+			("connectivity.StimE.initial_state.w", po::value<double>(&w_stim)->required(), "")
+			("populations.stim.params.bgrate", po::value<double>(&bgrate)->required(), "")
+			("populations.stim.params.scale", po::value<double>(&scale)->required(), "")
+		;
 
-        po::variables_map vm;        
-        po::store(po::parse_command_line(ac, av, desc), vm);
-        po::notify(vm);    
-
-        if (vm.count("help")) {
+		const int style = po::command_line_style::default_style & ~po::command_line_style::allow_guessing;
+		po::store(po::parse_command_line(ac, av, desc, style), vm);
+		if (vm.count("help")) {
 			std::cout << desc << "\n";
-            return 1;
-        }
-
-        if (vm.count("load")) {
-			std::cout << "load from matrix " 
-                 << vm["load"].as<string>() << ".\n";
-			infilename = vm["load"].as<string>();
-        } 
-
-        if (vm.count("prefix")) {
-			std::cout << "prefix from matrix " 
-                 << vm["prefix"].as<string>() << ".\n";
-			file_prefix = vm["prefix"].as<string>();
-        } 
-
-        if (vm.count("save")) {
-			save = true;
-        } 
-
-        if (vm.count("chain")) {
-			chain = true;
-        } 
-
-        if (vm.count("prime")) {
-			prime = true;
-        } 
-
-        if (vm.count("noconsolidation")) {
-			consolidation = false;
-        } 
-
-        if (vm.count("noisp")) {
-			isp_active = false;
-        } 
-
-        if (vm.count("noisyweights")) {
-			noisy_initial_weights = true;
-        } 
-
-        if (vm.count("consolidateweights")) {
-			consolidate_initial_weights = true;
-        } 
-
-        if (vm.count("inhinput")) {
-			inh_input = true;
-        } 
-
-        if (vm.count("quiet")) {
-			quiet = true;
-        } 
-        if (vm.count("alpha")) {
-			std::cout << "alpha set to " 
-                 << vm["alpha"].as<double>() << ".\n";
-			alpha = vm["alpha"].as<double>();
-        } 
-
-        if (vm.count("kappa")) {
-			std::cout << "kappa set to " 
-                 << vm["kappa"].as<double>() << ".\n";
-			kappa = vm["kappa"].as<double>();
-        } 
-
-        if (vm.count("taud")) {
-			std::cout << "taud set to " 
-                 << vm["taud"].as<double>() << ".\n";
-			taud = vm["taud"].as<double>();
-        } 
-
-        if (vm.count("tauf")) {
-			std::cout << "tauf set to " 
-                 << vm["tauf"].as<double>() << ".\n";
-			tauf = vm["tauf"].as<double>();
-        } 
-
-        if (vm.count("tauh")) {
-			std::cout << "tauh set to " 
-                 << vm["tauh"].as<double>() << ".\n";
-			tauh = vm["tauh"].as<double>();
-        } 
-
-        if (vm.count("ujump")) {
-			std::cout << "ujump set to " 
-                 << vm["ujump"].as<double>() << ".\n";
-			ujump = vm["ujump"].as<double>();
-        } 
-
-        if (vm.count("simtime")) {
-			std::cout << "simtime set to " 
-                 << vm["simtime"].as<double>() << ".\n";
-			simtime = vm["simtime"].as<double>();
-        } 
-
-        if (vm.count("ontime")) {
-			std::cout << "ontime set to " 
-                 << vm["ontime"].as<double>() << ".\n";
-			ontime = vm["ontime"].as<double>();
-        } 
-
-        if (vm.count("offtime")) {
-			std::cout << "offtime set to " 
-                 << vm["offtime"].as<double>() << ".\n";
-			offtime = vm["offtime"].as<double>();
-        } 
-
-        if (vm.count("dir")) {
-			std::cout << "dir set to " 
-                 << vm["dir"].as<string>() << ".\n";
-			dir = vm["dir"].as<string>();
-        } 
-
-        if (vm.count("chi")) {
-			std::cout << "chi set to " 
-                 << vm["chi"].as<double>() << ".\n";
-			chi = vm["chi"].as<double>();
-        } 
-
-        if (vm.count("xi")) {
-			std::cout << "xi set to " 
-                 << vm["xi"].as<double>() << ".\n";
-			xi = vm["xi"].as<double>();
-        } 
-
-        if (vm.count("wext")) {
-			std::cout << "wext set to " 
-                 << vm["wext"].as<double>() << ".\n";
-			wext = vm["wext"].as<double>();
-        } 
-
-        if (vm.count("wee")) {
-			std::cout << "wee set to " 
-                 << vm["wee"].as<double>() << ".\n";
-			wee = vm["wee"].as<double>();
-        } 
-
-        if (vm.count("wei")) {
-			std::cout << "wei set to " 
-                 << vm["wei"].as<double>() << ".\n";
-			wei = vm["wei"].as<double>();
-        } 
-
-        if (vm.count("wii")) {
-			std::cout << "wii set to " 
-                 << vm["wii"].as<double>() << ".\n";
-			wii = vm["wii"].as<double>();
-        } 
-
-        if (vm.count("wie")) {
-			std::cout << "wie set to " 
-                 << vm["wie"].as<double>() << ".\n";
-			wie = vm["wie"].as<double>();
-        } 
-
-        if (vm.count("extsparse")) {
-			std::cout << "extsparse set to " 
-                 << vm["extsparse"].as<double>() << ".\n";
-			sparseness_ext = vm["extsparse"].as<double>();
-        } 
-
-        if (vm.count("intsparse")) {
-			std::cout << "intsparse set to " 
-                 << vm["intsparse"].as<double>() << ".\n";
-			sparseness = vm["intsparse"].as<double>();
-        } 
-
-        if (vm.count("eta")) {
-			std::cout << "eta set to " 
-                 << vm["eta"].as<double>() << ".\n";
-			eta = vm["eta"].as<double>();
-        } 
-
-        if (vm.count("beta")) {
-			std::cout << "beta set to " 
-                 << vm["beta"].as<double>() << ".\n";
-			beta = vm["beta"].as<double>();
-        } 
-
-        if (vm.count("potstrength")) {
-			std::cout << "potstrength set to " 
-                 << vm["potstrength"].as<double>() << ".\n";
-			pot_strength = vm["potstrength"].as<double>();
-        } 
-
-        if (vm.count("delta")) {
-			std::cout << "delta set to " 
-                 << vm["delta"].as<double>() << ".\n";
-			delta = vm["delta"].as<double>();
-        } 
-
-        if (vm.count("weight_a")) {
-			std::cout << "weight_a set to " 
-                 << vm["weight_a"].as<double>() << ".\n";
-			weight_a = vm["weight_a"].as<double>();
-        } 
-
-        if (vm.count("weight_c")) {
-			std::cout << "weight_c set to " 
-                 << vm["weight_c"].as<double>() << ".\n";
-			weight_c = vm["weight_c"].as<double>();
-        } 
-
-        if (vm.count("size")) {
-			std::cout << "size set to " 
-                 << vm["size"].as<int>() << ".\n";
-			size = vm["size"].as<int>();
-        } 
-
-        if (vm.count("stimfile")) {
-			std::cout << "stimfile set to " 
-                 << vm["stimfile"].as<string>() << ", ";
-			stimfile = vm["stimfile"].as<string>();
-			monfile = stimfile;
-			premonfile = stimfile;
-        } 
-
-        if (vm.count("prefile")) {
-			std::cout << "prefile set to " 
-                 << vm["prefile"].as<string>() << ", ";
-			prefile = vm["prefile"].as<string>();
-        } 
-
-        if (vm.count("recfile")) {
-			std::cout << "recfile set to " 
-                 << vm["recfile"].as<string>() << ", ";
-			recfile = vm["recfile"].as<string>();
-        } 
-
-        if (vm.count("scale")) {
-			std::cout << "scale set to " 
-                 << vm["scale"].as<double>() << ".\n";
-			scale = vm["scale"].as<double>();
-        } 
-
-        if (vm.count("adapt")) {
-			std::cout << "adapt set to " 
-                 << vm["adapt"].as<double>() << ".\n";
-			adapt = vm["adapt"].as<double>();
-        } 
-
-        if (vm.count("bgrate")) {
-			std::cout << "bgrate set to " 
-                 << vm["bgrate"].as<double>() << ".\n";
-			bgrate = vm["bgrate"].as<double>();
-        } 
-
-        if (vm.count("preferred")) {
-			std::cout << "preferred set to " 
-                 << vm["preferred"].as<int>() << ".\n";
-			preferred = vm["preferred"].as<int>();
-        } 
-
-        if (vm.count("monfile")) {
-			std::cout << "monfile set to " 
-                 << vm["monfile"].as<string>() << ", ";
-			monfile = vm["monfile"].as<string>();
-        } 
-
-        if (vm.count("premonfile")) {
-			premonfile = vm["premonfile"].as<string>();
-        } 
-
-        if (vm.count("seed")) {
-			std::cout << "seed set to "
-                 << vm["seed"].as<int>() << ".\n";
-			seed = vm["seed"].as<int>();
-        }
-
-        if (vm.count("checkpoint_interval")) {
-			std::cout << "checkpoint_interval set to "
-                 << vm["checkpoint_interval"].as<double>() << ".\n";
-			checkpoint_interval = vm["checkpoint_interval"].as<double>();
-        }
-
-        if (vm.count("settle")) {
-			std::cout << "settle set to "
-                 << vm["settle"].as<double>() << ".\n";
-			settle_time = vm["settle"].as<double>();
-        }
-
-        if (vm.count("tauH")) {
-			std::cout << "tauH set to "
-                 << vm["tauH"].as<double>() << ".\n";
-			tauH = vm["tauH"].as<double>();
-        }
-
-        if (vm.count("wmax")) {
-			std::cout << "wmax set to "
-                 << vm["wmax"].as<double>() << ".\n";
-			wmax = vm["wmax"].as<double>();
-        }
-
-        if (vm.count("wmin")) {
-			std::cout << "wmin set to "
-                 << vm["wmin"].as<double>() << ".\n";
-			wmin = vm["wmin"].as<double>();
-        }
-
-        if (vm.count("wmaxi")) {
-			std::cout << "wmaxi set to "
-                 << vm["wmaxi"].as<double>() << ".\n";
-			wmaxi = vm["wmaxi"].as<double>();
-        }
-
-        if (vm.count("wmini")) {
-			std::cout << "wmini set to "
-                 << vm["wmini"].as<double>() << ".\n";
-			wmini = vm["wmini"].as<double>();
-        }
-
-        if (vm.count("tau_m")) {
-			std::cout << "tau_m set to "
-                 << vm["tau_m"].as<double>() << ".\n";
-			tau_m = vm["tau_m"].as<double>();
-        }
-
-        if (vm.count("tau_a")) {
-			std::cout << "tau_a set to "
-                 << vm["tau_a"].as<double>() << ".\n";
-			tau_a = vm["tau_a"].as<double>();
-        }
-
-        if (vm.count("delta_a")) {
-			std::cout << "delta_a set to "
-                 << vm["delta_a"].as<double>() << ".\n";
-			delta_a = vm["delta_a"].as<double>();
-        }
-
-        if (vm.count("tau_thr_i")) {
-			std::cout << "tau_thr_i set to "
-                 << vm["tau_thr_i"].as<double>() << ".\n";
-			tau_thr_i = vm["tau_thr_i"].as<double>();
-        }
-
-        if (vm.count("u_rest_i")) {
-			std::cout << "u_rest_i set to "
-                 << vm["u_rest_i"].as<double>() << ".\n";
-			u_rest_i = vm["u_rest_i"].as<double>();
-        }
-
-        if (vm.count("u_inh_rev_i")) {
-			std::cout << "u_inh_rev_i set to "
-                 << vm["u_inh_rev_i"].as<double>() << ".\n";
-			u_inh_rev_i = vm["u_inh_rev_i"].as<double>();
-        }
-
-        if (vm.count("tau_ampa")) {
-			std::cout << "tau_ampa set to "
-                 << vm["tau_ampa"].as<double>() << ".\n";
-			tau_ampa = vm["tau_ampa"].as<double>();
-        }
-
-        if (vm.count("tau_gaba")) {
-			std::cout << "tau_gaba set to "
-                 << vm["tau_gaba"].as<double>() << ".\n";
-			tau_gaba = vm["tau_gaba"].as<double>();
-        }
-
-        if (vm.count("tau_nmda")) {
-			std::cout << "tau_nmda set to "
-                 << vm["tau_nmda"].as<double>() << ".\n";
-			tau_nmda = vm["tau_nmda"].as<double>();
-        }
-
-        if (vm.count("ampa_nmda_ratio_e")) {
-			std::cout << "ampa_nmda_ratio_e set to "
-                 << vm["ampa_nmda_ratio_e"].as<double>() << ".\n";
-			ampa_nmda_ratio_e = vm["ampa_nmda_ratio_e"].as<double>();
-        }
-
-        if (vm.count("ampa_nmda_ratio_i")) {
-			std::cout << "ampa_nmda_ratio_i set to "
-                 << vm["ampa_nmda_ratio_i"].as<double>() << ".\n";
-			ampa_nmda_ratio_i = vm["ampa_nmda_ratio_i"].as<double>();
-        }
-    }
-    catch(std::exception& e) {
+			return 0;
+		}
+		po::notify(vm);
+
+		if (stimfile == "none") stimfile = "";
+		if (!stimfile.empty()) {
+			const char * needed[] = {"populations.stim.params.t_on_mean", "populations.stim.params.t_off_mean",
+				"populations.stim.params.t_settle", "monfile", "premonfile"};
+			for (int i = 0 ; i < 5 ; ++i)
+				if (!vm.count(needed[i])) throw po::error(string("with patterns, --")+needed[i]+" is required");
+		}
+		const bool random_stim = vm.count("connectivity.StimE.rule.params.sparseness");
+		if (infilename.empty() && random_stim == !recfile.empty())
+			throw po::error("a new network needs either --recfile or --connectivity.StimE.rule.params.sparseness");
+		if (!prefile.empty() && !vm.count("chi")) throw po::error("--prefile requires --chi");
+	}
+	catch(std::exception& e) {
 		std::cerr << "error: " << e.what() << "\n";
-        return 1;
-    }
-    catch(...) {
-		std::cerr << "Exception of unknown type!\n";
-    }
+		return 1;
+	}
 
+	const bool save = vm.count("save");
+	const bool consolidation = !vm.count("noconsolidation");
+	const bool isp_active = !vm.count("noisp");
+	const bool noisy_initial_weights = vm.count("noisyweights");
+	const bool consolidate_initial_weights = vm.count("consolidateweights");
 
 	auryn_init( ac, av, dir, "sim_ulearn", file_prefix );
-	sys->set_master_seed(42);
+	sys->set_master_seed(seed);
 	logger->set_logfile_loglevel(VERBOSE);
 	
 	//log params
-	logger->parameter("alpha",alpha);
-	logger->parameter("beta",beta);
-	logger->parameter("delta",delta);
-	logger->parameter("eta",eta);
-	logger->parameter("wee",wee);
-	logger->parameter("wext",wext);
-	logger->parameter("chi",chi);
-	logger->parameter("xi",xi);
+	for (po::variables_map::const_iterator it = vm.begin() ; it != vm.end() ; ++it) {
+		const boost::any & v = it->second.value();
+		if (v.type() == typeid(double)) logger->parameter(it->first, boost::any_cast<double>(v));
+		else if (v.type() == typeid(int)) logger->parameter(it->first, boost::any_cast<int>(v));
+		else if (v.type() == typeid(string) && !boost::any_cast<string>(v).empty()) logger->parameter(it->first, boost::any_cast<string>(v));
+		else logger->parameter(it->first, string("on"));
+	}
 
-	logger->parameter("stimfile",stimfile);
-	logger->parameter("monfile",monfile);
-	logger->parameter("offtime",offtime);
-	logger->parameter("ontime",ontime);
-
-	logger->parameter("taud",taud);
-	logger->parameter("tauf",tauf);
-	logger->parameter("ujump",ujump);
-
-	logger->parameter("tauh",tauh);
-
-	AIF2Group * neurons_e = new AIF2Group(size);
+	AIF2Group * neurons_e = new AIF2Group(size_e);
 	// AIFSclGroup * neurons_e = new AIFSclGroup(size);
 	// neurons_e->randomize_state_vector_gauss("scaling_weight",1.0,0.2,2351);
 	// neurons_e->set_eta(eta); // exc scaling
@@ -618,7 +211,7 @@ int main(int ac, char* av[])
 
 
 	neurons_e->dg_adapt1  = delta_a;
-	neurons_e->dg_adapt2  = adapt;
+	neurons_e->dg_adapt2  = delta_b;
 
 	// AIFGroup * neurons_e = new AIFGroup(size);
 	// neurons_e->dg_adapt1  = 0.1;
@@ -627,22 +220,22 @@ int main(int ac, char* av[])
 	// IFGroup * neurons_e = new IFGroup(size);
 
 	// IF2Group * neurons_e = new IF2Group(size);
-	neurons_e->set_tau_mem(tau_m);
+	neurons_e->set_tau_mem(tau_m_e);
 	neurons_e->set_tau_adapt(tau_a);
-	neurons_e->set_tau_ampa(tau_ampa);
-	neurons_e->set_tau_gaba(tau_gaba);
-	neurons_e->set_tau_nmda(tau_nmda);
+	neurons_e->set_tau_ampa(tau_ampa_e);
+	neurons_e->set_tau_gaba(tau_gaba_e);
+	neurons_e->set_tau_nmda(tau_nmda_e);
 	neurons_e->set_ampa_nmda_ratio(ampa_nmda_ratio_e);
 
-	IFGroup * neurons_i2 = new IFGroup(size/4);
-	neurons_i2->set_tau_mem(tau_m);
+	IFGroup * neurons_i2 = new IFGroup(size_i);
+	neurons_i2->set_tau_mem(tau_m_i);
 	neurons_i2->set_tau_thr(tau_thr_i);
 	neurons_i2->u_rest = u_rest_i;
-	neurons_i2->u_reset = u_rest_i;
-	neurons_i2->u_inh_rev = u_inh_rev_i;
-	neurons_i2->set_tau_ampa(tau_ampa);
-	neurons_i2->set_tau_gaba(tau_gaba);
-	neurons_i2->set_tau_nmda(tau_nmda);
+	neurons_i2->u_reset = u_reset_i;
+	neurons_i2->u_inh_rev = u_inh_i;
+	neurons_i2->set_tau_ampa(tau_ampa_i);
+	neurons_i2->set_tau_gaba(tau_gaba_i);
+	neurons_i2->set_tau_nmda(tau_nmda_i);
 	neurons_i2->set_ampa_nmda_ratio(ampa_nmda_ratio_i);
 
 
@@ -651,15 +244,17 @@ int main(int ac, char* av[])
 	string stimtimefile = strbuf;
 	// stimgroup is initialized here. If stimfile is empty no patterns are loaded
 	// and it acts simply as PoissonGroup
-	stimgroup = new StimulusGroup(size,stimtimefile);
-	stimgroup->set_mean_on_period(ontime);
-	stimgroup->set_mean_off_period(offtime);
+	stimgroup = new StimulusGroup(size_stim,stimtimefile);
+	if (!stimfile.empty()) {
+		stimgroup->set_mean_on_period(t_on_mean);
+		stimgroup->set_mean_off_period(t_off_mean);
+	}
 	stimgroup->binary_patterns = true;
 	stimgroup->scale = scale;
 	stimgroup->background_rate = bgrate;
 	stimgroup->background_during_stimulus = true;
 	// stimgroup->randomintensities = true;
-	if (seed!=1) stimgroup->seed(seed);
+	stimgroup->seed(seed);
 
 
 
@@ -667,33 +262,35 @@ int main(int ac, char* av[])
 
 	P11Connection * con_ee;
 	con_ee = new P11Connection(neurons_e,neurons_e,
-			wee,sparseness,
+			w_ee,p_ee,
 			eta,
 			kappa,
-			wmax
+			w_max
 			);
 	con_ee->set_transmitter(AMPA);
 	con_ee->set_name("EE");
-	con_ee->set_weight_a(weight_a); 
-	con_ee->set_weight_c(weight_c); 
+	con_ee->set_weight_a(w_a); 
+	con_ee->set_weight_c(w_c); 
 	con_ee->consolidation_active = consolidation;
 	con_ee->pot_strength = pot_strength;
 	logger->parameter("pot_strength",con_ee->pot_strength);
 	if ( noisy_initial_weights ) 
-		con_ee->random_data(wee,wee);
+		con_ee->random_data(w_ee,w_ee);
 	if ( consolidate_initial_weights )
 		con_ee->consolidate();
-	// con_ee->random_data(wee,wee);
+	// con_ee->random_data(w_ee,w_ee);
 	// con_ee->consolidate();
 	// STP parameters 
-	con_ee->set_tau_d(taud);
-	con_ee->set_tau_f(tauf);
-	con_ee->set_ujump(ujump);
-	// con_ee->set_urest(ujump);
+	con_ee->set_tau_d(tau_d);
+	con_ee->set_tau_f(tau_f);
+	con_ee->set_ujump(u0);
+	con_ee->set_urest(u0);
+	con_ee->set_tau_stdp(tau_plus,tau_minus,tau_slow);
+	con_ee->set_consolidation_times(tau_cons,dt_cons);
 	con_ee->set_beta(beta);
 	con_ee->delta = delta;
-	con_ee->set_min_weight(wmin);
-	con_ee->set_tau_hom(tauh);
+	con_ee->set_min_weight(w_min);
+	con_ee->set_tau_hom(tau_hom);
 	// con_ee->sparse_set_data(0.01,weight_c);
 	// con_ee->w_min = 0.01;
 	//
@@ -705,11 +302,10 @@ int main(int ac, char* av[])
 
 	// SparseConnection * con_ei2 = new SparseConnection(neurons_e,neurons_i2,wei,sparseness,GLUT);
 	// SparseConnection * con_ei2 = new SparseConnection(neurons_e,neurons_i2,wei,sparseness,GLUT);
-	STPConnection * con_ei2 = new STPConnection(neurons_e,neurons_i2,wei,sparseness,GLUT);
-	con_ei2->set_tau_d(taud);
-	con_ei2->set_tau_f(0.6);
-	con_ei2->set_ujump(0.2);
-	// con_ei2->set_urest(0.2);
+	STPConnection * con_ei2 = new STPConnection(neurons_e,neurons_i2,w_ei,p_ei,GLUT);
+	con_ei2->set_tau_d(tau_d_ei);
+	con_ei2->set_tau_f(tau_f_ei);
+	con_ei2->set_ujump(u0_ei); // also the resting value in STPConnection
 
 	// P11Connection * con_ei2 = NULL;
 	// con_ei2 = new P11Connection( neurons_e, neurons_i2,
@@ -747,8 +343,7 @@ int main(int ac, char* av[])
 	// con_ei2->weight_a = weight_a;
 
 
-	double geta = -eta*1e-4;
-	SparseConnection * con_i2i2 = new SparseConnection(neurons_i2,neurons_i2,wii,sparseness,GABA);
+	SparseConnection * con_i2i2 = new SparseConnection(neurons_i2,neurons_i2,w_ii,p_ii,GABA);
 	// RateModulatedConnection * con_i2i2;
 	// con_i2i2 = new RateModulatedConnection(neurons_i2,neurons_i2,
 	// 		wii,sparseness,
@@ -762,60 +357,53 @@ int main(int ac, char* av[])
 
 	GlobalPFConnection * con_i2e;
 	con_i2e = new GlobalPFConnection(neurons_i2,neurons_e,
-			wie,sparseness,
-			tauH,
-			eta/50,
-			alpha,
-			wmaxi,
+			w_ie,p_ie,
+			tau_H,
+			eta_i,
+			target_rate,
+			w_max_i,
 			GABA
 			);
 	con_i2e->set_name("I2E");
-	con_i2e->set_min_weight(wmini);
+	con_i2e->set_min_weight(w_min_i);
+	con_i2e->set_tau_stdp(tau_istdp);
+	con_i2e->xi = rho;
 	// con_i2e->set_eta(geta);
 	// con_i2e->rate_target = alpha;
 	// con_i2e->rate_estimate = alpha;
 	// con_i2e->random_data(wie,wie);
 
-	if ( inh_input ) {
-		STPConnection * con_stim_i 
-			= new STPConnection( stimgroup, 
-					neurons_i2, 
-					wext, 
-					sparseness_ext, 
-					GLUT);
-		con_stim_i->set_tau_d(taud);
-		con_stim_i->set_tau_f(0.6);
-		con_stim_i->set_ujump(0.2);
-		// con_stim_i->set_urest(0.2);
-	}
-
 	// External input
+	// A receptive-field matrix or a loaded state replaces this wiring, so its density only matters for random StimE.
+	const double p_stim = vm.count("connectivity.StimE.rule.params.sparseness") ? sparseness_stim : 0.05;
 	P11Connection * con_stim_e = NULL;
 	con_stim_e = new P11Connection( stimgroup, neurons_e,
-		wext,sparseness_ext,
+		w_stim,p_stim,
 		eta,
 		kappa, // supposedly deprecated
-		wmax,
+		w_max,
 		GLUT
 		);
 
 
-	con_stim_e->set_weight_a(weight_a);
-	con_stim_e->set_weight_c(weight_c);
-	con_stim_e->set_tau_d(taud);
-	con_stim_e->set_tau_f(tauf);
-	con_stim_e->set_ujump(ujump);
-	// con_stim_e->set_urest(ujump);
+	con_stim_e->set_weight_a(w_a);
+	con_stim_e->set_weight_c(w_c);
+	con_stim_e->set_tau_d(tau_d);
+	con_stim_e->set_tau_f(tau_f);
+	con_stim_e->set_ujump(u0);
+	con_stim_e->set_urest(u0);
+	con_stim_e->set_tau_stdp(tau_plus,tau_minus,tau_slow);
+	con_stim_e->set_consolidation_times(tau_cons,dt_cons);
 	con_stim_e->set_beta(beta);
 	con_stim_e->delta = delta;
-	con_stim_e->set_min_weight(wmin);
-	// con_stim_e->random_data(wext,wext);
+	con_stim_e->set_min_weight(w_min);
+	// con_stim_e->random_data(w_stim,w_stim);
 	if ( noisy_initial_weights ) 
-		con_stim_e->random_data(wext,wext);
+		con_stim_e->random_data(w_stim,w_stim);
 	con_stim_e->set_name("Stim->E");
 	con_stim_e->consolidation_active = consolidation;
 	con_stim_e->pot_strength = pot_strength;
-	con_stim_e->set_tau_hom(tauh);
+	con_stim_e->set_tau_hom(tau_hom);
 	if ( consolidate_initial_weights )
 		con_stim_e->consolidate();
 	// con_stim_e->sparse_set_data(0.01,weight_c);
@@ -851,10 +439,10 @@ int main(int ac, char* av[])
 	if (!stimfile.empty()) {
 		logger->msg("Setting up stimulus ...",PROGRESS,true);
 		stimgroup->load_patterns(stimfile.c_str());
-		stimgroup->set_next_action_time(settle_time); // let network settle for some time (sim_rc_p11 hardcodes 10s)
+		stimgroup->set_next_action_time(t_settle);
 
 		sprintf(strbuf, "%s/%s.%d.s.spk", dir.c_str(), file_prefix.c_str(), sys->mpi_rank() );
-		BinarySpikeMonitor * smon_s = new BinarySpikeMonitor( stimgroup, string(strbuf), size );
+		BinarySpikeMonitor * smon_s = new BinarySpikeMonitor( stimgroup, string(strbuf), size_stim );
 
 		// gives the first 3 patterns half of the probability
 		if ( preferred > 0 ) { 
@@ -888,9 +476,9 @@ int main(int ac, char* av[])
 		// con_ee->consolidate();
 	}
 
-	if ( !prefile.empty() && xi > 0.0 ) {
+	if ( !prefile.empty() && w_stim > 0.0 ) {
 		con_stim_e->patterns_ignore_gamma = true;
-		con_stim_e->load_patterns(prefile,xi,false);
+		con_stim_e->load_patterns(prefile,w_stim,false);
 		if ( consolidate_initial_weights )
 			con_stim_e->consolidate();
 	}
@@ -898,9 +486,9 @@ int main(int ac, char* av[])
 	sprintf(strbuf, "%s/%s.%d.wse", dir.c_str(), file_prefix.c_str(), sys->mpi_rank() );
 	new WeightStatsMonitor( con_stim_e, string(strbuf) );
 
-	if ( !recfile.empty() && xi > 0.0 ) {
+	if ( !recfile.empty() ) {
 		con_stim_e->load_fragile_matrix(recfile); // TODO
-		con_stim_e->scale_all(xi);
+		con_stim_e->scale_all(w_stim);
 	}
 
 	sprintf(strbuf, "%s/%s.%d.sse", dir.c_str(), file_prefix.c_str(), sys->mpi_rank() );
@@ -980,11 +568,11 @@ int main(int ac, char* av[])
 	// new WeightStatsMonitor( con_se, string(strbuf) );
 
 	sprintf(strbuf, "%s/%s.%d.e.spk", dir.c_str(), file_prefix.c_str(), sys->mpi_rank() );
-	BinarySpikeMonitor * smon_e = new BinarySpikeMonitor( neurons_e, string(strbuf), size );
+	BinarySpikeMonitor * smon_e = new BinarySpikeMonitor( neurons_e, string(strbuf), size_e );
 
 
 	sprintf(strbuf, "%s/%s.%d.i2.spk", dir.c_str(), file_prefix.c_str(), sys->mpi_rank() );
-	BinarySpikeMonitor * smon_i2 = new BinarySpikeMonitor( neurons_i2, string(strbuf), size );
+	BinarySpikeMonitor * smon_i2 = new BinarySpikeMonitor( neurons_i2, string(strbuf), size_i );
 
 	sprintf(strbuf, "%s/%s.%d.e.prate", dir.c_str(), file_prefix.c_str(), sys->mpi_rank() );
 	PopulationRateMonitor * pmon_e = new PopulationRateMonitor( neurons_e, string(strbuf), 0.1 );
@@ -995,21 +583,6 @@ int main(int ac, char* av[])
 
 	RateChecker * chk = new RateChecker( neurons_e , -1 , 20. , 0.1);
 
-
-	// prime
-	if ( prime ) {
-		// tries to decrease training time by initially rapidly decorrelating patterns
-		// Note, that this was not done in the original publication
-		logger->msg("High intensity priming ...",PROGRESS,true);
-		stimgroup->set_mean_on_period(1.0);
-		stimgroup->set_mean_off_period(0.2);
-
-		if (!sys->run(200.0,false))
-			errcode = 1;
-	}
-
-	stimgroup->set_mean_on_period(ontime);
-	stimgroup->set_mean_off_period(offtime);
 
 	if ( eta > 0 ) {
 		con_ee->stdp_active = true;
@@ -1066,3 +639,8 @@ int main(int ac, char* av[])
 
 }
 
+// --- Notes for future work ---
+// - Not exposed, because the values are private in Auryn or fixed there: E neurons' U_rest, U_inh, thresholds and tau_b;
+//   I neurons' thr_rest and dthr; U_exc; dt. A2_minus always equals A3_plus (global.eta).
+// - Initial values that are fixed in the classes: STPConnection starts at u=0.01 and P11Connection at u=0.2, whatever U0 is;
+//   P11Connection's rate trace starts at 1200, i.e. 1200/tau_hom Hz.
