@@ -1,0 +1,3 @@
+[submodule "auryn"]
+	path = auryn
+	url = git@github.com:carlocastoldi/auryn.git
