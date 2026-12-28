@@ -118,6 +118,9 @@ public:
 	virtual void finalize();
 	void free();
 
+	/*! Sets the time constant of the pre- and postsynaptic STDP traces. */
+	void set_tau_stdp(AurynFloat tau);
+
 	virtual void propagate();
 	virtual void evolve();
 

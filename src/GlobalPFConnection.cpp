@@ -222,3 +222,9 @@ bool GlobalPFConnection::load_from_file(string filename)
 	return SparseConnection::load_from_file(filename);
 }
 
+void GlobalPFConnection::set_tau_stdp(AurynFloat tau)
+{
+	if ( dst->get_post_size() == 0 ) return;
+	tr_pre = src->get_pre_trace(tau);
+	tr_post = dst->get_post_trace(tau);
+}
