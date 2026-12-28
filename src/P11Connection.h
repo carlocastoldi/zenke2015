@@ -150,6 +150,12 @@ public:
 
 	void set_tau_hom(AurynFloat tau);
 
+	/*! Sets the time constants of the triplet STDP traces. */
+	void set_tau_stdp(AurynFloat plus, AurynFloat minus, AurynFloat slow);
+
+	/*! Sets the consolidation time constant and its update interval, in seconds. The interval is rounded to whole timesteps. */
+	void set_consolidation_times(AurynFloat tau, AurynDouble interval);
+
 	void set_beta(AurynFloat b);
 	void set_tau_d(AurynFloat taud);
 	void set_tau_f(AurynFloat tauf);

@@ -438,3 +438,24 @@ void P11Connection::set_tau_hom(AurynFloat tau)
 	tau_hom = tau;
 	hom->set_timeconstant(tau_hom);
 }
+
+void P11Connection::set_tau_stdp(AurynFloat plus, AurynFloat minus, AurynFloat slow)
+{
+	tau_plus  = plus;
+	tau_minus = minus;
+	tau_long  = slow;
+	// traces are shared between connections: get other ones instead of changing their time constant
+	if ( dst->get_post_size() ) {
+		tr_pre = src->get_pre_trace(tau_plus);
+		tr_post = dst->get_post_trace(tau_minus);
+		tr_post2 = dst->get_post_trace(tau_long);
+	}
+}
+
+void P11Connection::set_consolidation_times(AurynFloat tau, AurynDouble interval)
+{
+	tau_consolidation = tau;
+	timestep_consolidation = (AurynTime)(interval/auryn_timestep+0.5);
+	delta_consolidation = 1.0*timestep_consolidation/tau_consolidation*auryn_timestep;
+	logger->parameter("timestep_consolidation",(int)timestep_consolidation);
+}
